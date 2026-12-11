@@ -230,7 +230,7 @@ static BlobClassification ClassifyBlobs(const MmcMemObjMetaPtr &objMeta, MmcBlob
                                         const std::function<bool(uint32_t)> &skipRank = nullptr)
 {
     BlobClassification result{};
-    for (auto &blob : objMeta->GetBlobs(filter)) {
+    for (auto &blob : objMeta->BlobsView(filter)) {
         if (blob == nullptr) {
             continue;
         }
@@ -646,8 +646,8 @@ bool MmcMetaManager::ClassifyMetaBlobs(size_t index, GetByRankContext &context)
     const auto &memObj = context.objs[index];
     std::unique_lock<std::mutex> guard(memObj->Mutex());
     MmcBlobFilterPtr filterPtr = MmcMakeRef<MmcBlobFilter>(UINT32_MAX, MEDIA_NONE, NONE);
-    auto blobs = memObj->GetBlobs(filterPtr);
-    if (blobs.empty()) {
+    auto blobs = memObj->BlobsView(filterPtr);
+    if (blobs.begin() == blobs.end()) {
         return false;
     }
 
@@ -1666,7 +1666,7 @@ static bool HasDefragLocation(const MmcMemObjMetaPtr &objMeta, MediaType media, 
         return false;
     }
     std::lock_guard<std::mutex> objGuard(objMeta->Mutex());
-    for (const auto &blob : objMeta->GetBlobs()) {
+    for (const auto &blob : objMeta->BlobsView()) {
         if (MatchesDefragLocation(blob, media, rank)) {
             return true;
         }
@@ -1699,7 +1699,7 @@ bool MmcMetaManager::BuildDefragBlobIndex(MediaType media, uint32_t rank,
         std::vector<DefragBlobEntry> entries;
         {
             std::lock_guard<std::mutex> objGuard(objMeta->Mutex());
-            for (const auto &blob : objMeta->GetBlobs()) {
+            for (const auto &blob : objMeta->BlobsView()) {
                 if (MatchesDefragLocation(blob, media, rank)) {
                     entries.push_back({blob->Gva(), MmcBlobAllocator::AllocSizeAlignUp(blob->Size()), keyCount,
                                        isCold && blob->State() == READABLE});
@@ -1744,7 +1744,7 @@ void MmcMetaManager::DefragEvictForRank(MediaType media, MmcLocation loc,
         return;
     }
 
-    // blob 索引构建在 manager 层完成（此处 Value=MmcMemObjMetaPtr，可安全解引用 GetBlobs()/Mutex()）
+    // blob 索引构建在 manager 层完成（此处 Value=MmcMemObjMetaPtr，可安全解引用 BlobsView()/Mutex()）
     std::vector<DefragBlobEntry> blobIdx;
     std::unordered_map<uint32_t, std::string> coldKeyCopies;
     if (!BuildDefragBlobIndex(media, loc.rank_, coldKeys, blobIdx, coldKeyCopies)) {
@@ -1912,7 +1912,7 @@ static void FillAllocatedMeta(const MmcMemObjMetaPtr &tempMetaObj, uint64_t oper
     const auto opRankId = GetRankIdByOperateId(operateId);
     const auto opSeq = GetSequenceByOperateId(operateId);
     std::unique_lock<std::mutex> guard(tempMetaObj->Mutex());
-    for (auto &blob : tempMetaObj->GetBlobs()) {
+    for (auto &blob : tempMetaObj->BlobsView()) {
         if (blob != nullptr && repeated && blob->Type() != MEDIA_SSD) {
             auto leaseRet = blob->UpdateState(key, opRankId, opSeq, MMC_REPEAT_ALLOC);
             if (leaseRet != MMC_OK) {
@@ -2046,9 +2046,9 @@ Result MmcMetaManager::UpdateState(const std::string &key, const MmcLocation &lo
     {
         std::unique_lock<std::mutex> guard(metaObj->Mutex());
 
-        std::vector<MmcMemBlobPtr> blobs = metaObj->GetBlobs(filter);
+        auto blobs = metaObj->BlobsView(filter);
 
-        if (blobs.empty()) {
+        if (blobs.begin() == blobs.end()) {
             MMC_LOG_WARN("UpdateState: no matching blobs for key=" << key << ", loc=" << loc
                                                                    << ", action=" << static_cast<uint32_t>(actRet));
         }
@@ -2078,12 +2078,12 @@ Result MmcMetaManager::UpdateState(const std::string &key, const MmcLocation &lo
 bool MmcMetaManager::CheckActiveLease(const std::string &key, const MmcMemObjMetaPtr &meta,
                                       const MmcBlobFilterPtr &filter)
 {
-    // 契约：调用方必须已持有 meta->Mutex()，因此 GetBlobs 遍历是安全的
+    // 契约：调用方必须已持有 meta->Mutex()，因此 BlobsView 遍历是安全的
     bool hasActiveLease = false;
     uint32_t leaseUseCount = 0;
     uint64_t leaseRemainTtlMs = 0;
     const char *leaseType = "read";
-    for (const auto &blob : meta->GetBlobs(filter)) {
+    for (const auto &blob : meta->BlobsView(filter)) {
         if (blob != nullptr && blob->UseCount() > 0) {
             hasActiveLease = true;
             leaseUseCount = blob->UseCount();
@@ -2200,7 +2200,7 @@ std::string MmcMetaManager::GetObjectSessionId(const std::string &key, const Mmc
         return {};
     }
     std::lock_guard<std::mutex> guard(object->Mutex());
-    for (const auto &blob : object->GetBlobs()) {
+    for (const auto &blob : object->BlobsView()) {
         if (blob->GetDesc() == source) {
             return object->SessionId();
         }
@@ -2219,7 +2219,7 @@ Result MmcMetaManager::AcquireBackupReadLease(const std::string &key, const MmcM
         return MMC_UNMATCHED_KEY;
     }
     std::lock_guard<std::mutex> guard(objMeta->Mutex());
-    for (const auto &blob : objMeta->GetBlobs()) {
+    for (const auto &blob : objMeta->BlobsView()) {
         if (blob->GetDesc() != source || blob->State() != READABLE) {
             continue;
         }
@@ -2242,7 +2242,7 @@ void MmcMetaManager::ReleaseBackupReadLease(const BackupReadLease &lease)
     }
     // Release through the original object even if the key was removed or recreated.
     std::lock_guard<std::mutex> guard(lease.object->Mutex());
-    for (const auto &blob : lease.object->GetBlobs()) {
+    for (const auto &blob : lease.object->BlobsView()) {
         // Only release this operation's lease from a readable blob still owned by the object.
         if (blob->Type() != MEDIA_DRAM || blob->State() != READABLE ||
             !blob->HasLease(K_BACKUP_LEASE_RANK_ID, lease.sequence)) {
@@ -4512,10 +4512,7 @@ namespace {
 
 bool HasRemainingBlobsAfterEvict(const MmcMemObjMetaPtr &objMeta, const MmcBlobFilterPtr &srcFilter, MediaType dstMedia)
 {
-    // filter 为 nullptr 时 MatchFilter 恒命中，即全部 blob 都会被释放，对应无剩余（REMOVE）
-    auto blobs = objMeta->GetBlobs();
-
-    for (auto &blob : blobs) {
+    for (auto &blob : objMeta->BlobsView()) {
         if (blob == nullptr) {
             continue;
         }
@@ -4588,7 +4585,7 @@ static bool IsPreferredEvictionSource(const MmcMemBlobPtr &candidate, const MmcM
 static MmcMemBlobPtr FindEvictionSource(const MmcMemObjMeta &objMeta, MediaType srcMediaType)
 {
     MmcMemBlobPtr source;
-    for (const auto &blob : objMeta.GetBlobs()) {
+    for (const auto &blob : objMeta.BlobsView()) {
         if (blob == nullptr || blob->Type() != srcMediaType)
             continue;
         if (blob->UseCount() > 0 && blob->LeaseTimeoutTtlMs() > 0)
