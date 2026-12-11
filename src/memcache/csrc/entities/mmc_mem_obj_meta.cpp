@@ -161,6 +161,11 @@ std::vector<MmcMemBlobPtr> MmcMemObjMeta::GetBlobs(const MmcBlobFilterPtr &filte
     return blobs;
 }
 
+MmcMemObjMeta::BlobRange MmcMemObjMeta::BlobsView(const MmcBlobFilterPtr &filter, bool revert) const
+{
+    return BlobRange(blobs_, filter, revert);
+}
+
 void MmcMemObjMeta::GetBlobsDesc(std::vector<MmcMemBlobDesc> &blobsDesc, const MmcBlobFilterPtr &filter, bool revert)
 {
     std::vector<MmcMemBlobPtr> blobs = GetBlobs(filter, revert);

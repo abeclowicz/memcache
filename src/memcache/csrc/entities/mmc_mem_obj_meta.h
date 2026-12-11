@@ -24,6 +24,8 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <algorithm>
+#include <optional>
 
 #include "mmc_logger.h"
 #include "mmc_mem_blob.h"
@@ -52,6 +54,75 @@ inline uint64_t SoftPinNowMs()
 }
 
 class MmcMemObjMeta : public MmcReferable {
+    class BlobRange {
+    public:
+        class Iterator {
+        public:
+            explicit Iterator(const BlobRange &range) : range_{range}, current_{range.blobs_.begin()}
+            {
+                SkipUnmatched();
+            }
+
+            const MmcMemBlobPtr &operator*() const
+            {
+                return *current_;
+            }
+
+            Iterator &operator++()
+            {
+                ++current_;
+                SkipUnmatched();
+                return *this;
+            }
+
+            bool operator==(std::list<MmcMemBlobPtr>::const_iterator other) const
+            {
+                return current_ == other;
+            }
+
+            bool operator!=(std::list<MmcMemBlobPtr>::const_iterator other) const
+            {
+                return !(*this == other);
+            }
+
+        private:
+            void SkipUnmatched()
+            {
+                current_ = std::find_if(current_, range_.blobs_.end(), [this](const MmcMemBlobPtr &blob) {
+                    return (blob != nullptr) && (blob->MatchFilter(range_.filter_) ^ range_.revert_);
+                });
+            }
+
+            const BlobRange &range_;
+            std::list<MmcMemBlobPtr>::const_iterator current_;
+        };
+
+        BlobRange(const std::list<MmcMemBlobPtr> &blobs, const MmcBlobFilterPtr &filter, bool revert)
+            : blobs_{blobs}, filter_{filter}, revert_{revert}
+        {}
+
+        BlobRange(const BlobRange &) = delete;
+
+        Iterator begin() const
+        {
+            if (!beginCached_.has_value()) {
+                beginCached_.emplace(Iterator(*this));
+            }
+            return beginCached_.value();
+        }
+
+        std::list<MmcMemBlobPtr>::const_iterator end() const
+        {
+            return blobs_.end();
+        }
+
+    private:
+        const std::list<MmcMemBlobPtr> &blobs_;
+        const MmcBlobFilterPtr filter_;
+        bool revert_;
+        mutable std::optional<Iterator> beginCached_;
+    };
+
 public:
     MmcMemObjMeta() = default;
     MmcMemObjMeta(uint8_t priority, std::vector<MmcMemBlobPtr> blobs, uint64_t size) : priority_(priority)
@@ -262,6 +333,8 @@ public:
      * @return blobs passing the filter
      */
     std::vector<MmcMemBlobPtr> GetBlobs(const MmcBlobFilterPtr &filter = nullptr, bool revert = false);
+
+    BlobRange BlobsView(const MmcBlobFilterPtr &filter = nullptr, bool revert = false) const;
 
     void GetBlobsDesc(std::vector<MmcMemBlobDesc> &blobsDesc, const MmcBlobFilterPtr &filter = nullptr,
                       bool revert = false);
