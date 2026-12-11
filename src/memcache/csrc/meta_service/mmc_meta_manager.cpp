@@ -231,9 +231,6 @@ static BlobClassification ClassifyBlobs(const MmcMemObjMetaPtr &objMeta, MmcBlob
 {
     BlobClassification result{};
     for (auto &blob : objMeta->BlobsView(filter)) {
-        if (blob == nullptr) {
-            continue;
-        }
         if (skipRank != nullptr && skipRank(blob->Rank())) {
             continue; // drain/卸载中的 rank 不再对外提供读
         }
@@ -1912,7 +1909,7 @@ static void FillAllocatedMeta(const MmcMemObjMetaPtr &tempMetaObj, uint64_t oper
     const auto opSeq = GetSequenceByOperateId(operateId);
     std::unique_lock<std::mutex> guard(tempMetaObj->Mutex());
     for (auto &blob : tempMetaObj->BlobsView()) {
-        if (blob != nullptr && repeated && blob->Type() != MEDIA_SSD) {
+        if (repeated && blob->Type() != MEDIA_SSD) {
             auto leaseRet = blob->UpdateState(key, opRankId, opSeq, MMC_REPEAT_ALLOC);
             if (leaseRet != MMC_OK) {
                 MMC_LOG_WARN("Alloc: grant write lease failed, key=" << key << ", ret=" << leaseRet);
@@ -2083,7 +2080,7 @@ bool MmcMetaManager::CheckActiveLease(const std::string &key, const MmcMemObjMet
     uint64_t leaseRemainTtlMs = 0;
     const char *leaseType = "read";
     for (const auto &blob : meta->BlobsView(filter)) {
-        if (blob != nullptr && blob->UseCount() > 0) {
+        if (blob->UseCount() > 0) {
             hasActiveLease = true;
             leaseUseCount = blob->UseCount();
             leaseRemainTtlMs = blob->LeaseTimeoutTtlMs();
@@ -4512,9 +4509,6 @@ namespace {
 bool HasRemainingBlobsAfterEvict(const MmcMemObjMetaPtr &objMeta, const MmcBlobFilterPtr &srcFilter, MediaType dstMedia)
 {
     for (auto &blob : objMeta->BlobsView()) {
-        if (blob == nullptr) {
-            continue;
-        }
         // 与异步 FreeBlobs 使用同一过滤语义：命中的 blob 才会被释放，其余视为保留
         if (blob->MatchFilter(srcFilter)) {
             continue;
@@ -4585,7 +4579,7 @@ static MmcMemBlobPtr FindEvictionSource(const MmcMemObjMeta &objMeta, MediaType 
 {
     MmcMemBlobPtr source;
     for (const auto &blob : objMeta.BlobsView()) {
-        if (blob == nullptr || blob->Type() != srcMediaType)
+        if (blob->Type() != srcMediaType)
             continue;
         if (blob->UseCount() > 0 && blob->LeaseTimeoutTtlMs() > 0)
             return nullptr;
