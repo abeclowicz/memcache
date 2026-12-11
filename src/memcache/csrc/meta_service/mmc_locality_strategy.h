@@ -203,11 +203,9 @@ public:
                                                                    << ", available: " << numCandidates);
             return MMC_ERROR;
         }
-        const auto indices = ShuffledIndices(numCandidates);
+        const auto candidates = ShuffledCandidates(first, last, numCandidates);
         size_t allocatedCount = 0;
-        for (size_t i = 0; i < numCandidates; ++i) {
-            auto it = first;
-            std::advance(it, indices[i]);
+        for (const auto &it : candidates) {
             if (IsRankExcluded(it->first.rank_, excludeRanks, drainingFlags, unavailableFlags)) {
                 continue;
             }
@@ -229,17 +227,19 @@ public:
     }
 
 private:
-    static std::vector<size_t> ShuffledIndices(size_t numCandidates)
+    static std::vector<MmcAllocators::const_iterator>
+    ShuffledCandidates(const ock::mmc::MmcAllocators::const_iterator first,
+                       const ock::mmc::MmcAllocators::const_iterator last, size_t numCandidates)
     {
-        std::vector<size_t> indices;
-        indices.reserve(numCandidates);
-        for (size_t i = 0; i < numCandidates; ++i) {
-            indices.push_back(i);
+        std::vector<MmcAllocators::const_iterator> candidates;
+        candidates.reserve(numCandidates);
+        for (auto it = first; it != last; ++it) {
+            candidates.push_back(it);
         }
         std::random_device rd;
         std::mt19937 rng(rd());
-        std::shuffle(indices.begin(), indices.end(), rng);
-        return indices;
+        std::shuffle(candidates.begin(), candidates.end(), rng);
+        return candidates;
     }
 
     static MmcMemBlobPtr AllocPreferredRank(const MmcAllocators &allocators, const AllocOptions &allocReq,
