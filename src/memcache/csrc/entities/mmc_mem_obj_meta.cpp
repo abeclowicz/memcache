@@ -151,11 +151,13 @@ void MmcMemObjMeta::FinalizeBlobs(const std::string &key, MmcGlobalAllocatorPtr 
 std::vector<MmcMemBlobPtr> MmcMemObjMeta::GetBlobs(const MmcBlobFilterPtr &filter, bool revert)
 {
     std::vector<MmcMemBlobPtr> blobs;
+    blobs.reserve(blobs_.size());
     for (auto blob : blobs_) {
         if ((blob != nullptr) && (blob->MatchFilter(filter) ^ revert)) {
             blobs.emplace_back(blob);
         }
     }
+    blobs.shrink_to_fit();
     return blobs;
 }
 
