@@ -80,8 +80,8 @@ Result PrepareKeepSsdBlobs(const std::string &key, const MmcMemObjMetaPtr &objMe
         return MMC_MALLOC_FAILED;
     }
     std::unique_lock<std::mutex> guard(objMeta->Mutex());
-    hasSsdBlob = !objMeta->GetBlobs(ssdFilter).empty();
-    hasMemBlob = !objMeta->GetBlobs(memFilter).empty();
+    hasSsdBlob = objMeta->HasBlob(ssdFilter);
+    hasMemBlob = objMeta->HasBlob(memFilter);
     return MMC_OK;
 }
 
@@ -646,8 +646,7 @@ bool MmcMetaManager::ClassifyMetaBlobs(size_t index, GetByRankContext &context)
     const auto &memObj = context.objs[index];
     std::unique_lock<std::mutex> guard(memObj->Mutex());
     MmcBlobFilterPtr filterPtr = MmcMakeRef<MmcBlobFilter>(UINT32_MAX, MEDIA_NONE, NONE);
-    auto blobs = memObj->BlobsView(filterPtr);
-    if (blobs.begin() == blobs.end()) {
+    if (!memObj->HasBlob(filterPtr)) {
         return false;
     }
 
@@ -1434,7 +1433,7 @@ static uint32_t SelectEvictRank(const MmcMemObjMetaPtr &objMeta, const MmcBlobFi
 static bool HasBlobOnMedia(const MmcMemObjMetaPtr &objMeta, MediaType media)
 {
     MmcBlobFilterPtr anyStateFilter = MmcMakeRef<MmcBlobFilter>(UINT32_MAX, media, NONE);
-    return (anyStateFilter != nullptr) && !objMeta->GetBlobs(anyStateFilter).empty();
+    return (anyStateFilter != nullptr) && objMeta->HasBlob(anyStateFilter);
 }
 
 bool MmcMetaManager::ForceReleaseKey(const std::string &key, MediaType media, const std::vector<uint32_t> &targetRanks,
