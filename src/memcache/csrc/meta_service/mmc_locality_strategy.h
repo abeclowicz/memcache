@@ -236,8 +236,7 @@ private:
         for (auto it = first; it != last; ++it) {
             candidates.push_back(it);
         }
-        std::random_device rd;
-        std::mt19937 rng(rd());
+        static thread_local std::mt19937 rng(std::random_device{}());
         std::shuffle(candidates.begin(), candidates.end(), rng);
         return candidates;
     }
