@@ -336,6 +336,8 @@ public:
 
     BlobRange BlobsView(const MmcBlobFilterPtr &filter = nullptr, bool revert = false) const;
 
+    bool HasBlob(const MmcBlobFilterPtr &filter = nullptr, bool revert = false) const;
+
     void GetBlobsDesc(std::vector<MmcMemBlobDesc> &blobsDesc, const MmcBlobFilterPtr &filter = nullptr,
                       bool revert = false);
 

@@ -166,6 +166,16 @@ MmcMemObjMeta::BlobRange MmcMemObjMeta::BlobsView(const MmcBlobFilterPtr &filter
     return BlobRange(blobs_, filter, revert);
 }
 
+bool MmcMemObjMeta::HasBlob(const MmcBlobFilterPtr &filter, bool revert) const
+{
+    if (blobs_.empty()) {
+        return false;
+    }
+
+    auto blobs = BlobsView(filter, revert);
+    return blobs.begin() != blobs.end();
+}
+
 void MmcMemObjMeta::GetBlobsDesc(std::vector<MmcMemBlobDesc> &blobsDesc, const MmcBlobFilterPtr &filter, bool revert)
 {
     for (const auto &blob : BlobsView(filter, revert)) {
