@@ -16,19 +16,28 @@ import glob
 import os
 import platform
 import subprocess
+from pathlib import Path
 
 from setuptools import find_namespace_packages, setup
 from setuptools.dist import Distribution
 from wheel.bdist_wheel import bdist_wheel
+
+PROJECT_ROOT = (Path(__file__).parent / "../../..").resolve()
 
 
 def check_env_flag(name: str, default: str = "") -> bool:
     return os.getenv(name, default).upper() in ["ON", "1", "YES", "TRUE", "Y"]
 
 
+def get_memfabric_requirement() -> str:
+    # MemFabric ABI 只校验主次版本，依赖范围包含同一主次版本的 nightly 包。
+    version = (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    major, minor, _ = version.split(".")
+    return f"memfabric_hybrid>={major}.{minor}.0.dev,<{major}.{int(minor) + 1}.0"
+
+
 # 消除whl压缩包的时间戳差异
 os.environ["SOURCE_DATE_EPOCH"] = "347155200"
-# 已经check
 current_version = os.getenv("MEMCACHE_VERSION")
 is_manylinux = check_env_flag("IS_MANYLINUX", "FALSE")
 
@@ -62,8 +71,7 @@ class BuildWheel(bdist_wheel):
             os.remove(file)
 
 
-with open("../../../README.md", "r", encoding="utf-8") as f:
-    long_description = f.read()
+long_description = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
 
 setup(
     name="memcache_hybrid",
@@ -77,9 +85,7 @@ setup(
     url="https://gitcode.com/Ascend/memcache",
     license="Mulan PSL v2",
     python_requires=">=3.8",
-    install_requires=[
-        "memfabric_hybrid>=1.5.0.dev,<1.6.0",
-    ],
+    install_requires=[get_memfabric_requirement()],
     zip_safe=False,
     package_data={"memcache_hybrid": ["_pymmc.cpython*.so", "lib/**", "config/**", "VERSION"]},
     cmdclass={
