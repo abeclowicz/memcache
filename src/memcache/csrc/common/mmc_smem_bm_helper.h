@@ -90,21 +90,24 @@ public:
     }
 
     // 独立部署由 deployment_mode=standalone 声明，有 DRAM 贡献的进程推导为 provider，零内存进程推导为 proxy，两种角色均要求 HBM 为 0
-    static inline Result DeriveStandaloneRoleFlags(uint64_t localDRAMSize, uint64_t localHBMSize,
-                                                   uint32_t &derivedFlags)
+    static inline Result DeriveStandaloneRoleFlags(smem_bm_data_op_type opType, uint64_t localDRAMSize,
+                                                   uint64_t localHBMSize, uint32_t &derivedFlags)
     {
         derivedFlags = 0;
-        if (localDRAMSize > 0U && localHBMSize == 0U) {
-            derivedFlags = SMEM_BM_FLAG_MULTI_NPU_PROVIDER;
-            return MMC_OK;
+
+        const bool isSdma = (opType == SMEMB_DATA_OP_SDMA);
+        const bool hasDram = (localDRAMSize > 0U);
+        const bool hasHbm = (localHBMSize > 0U);
+        if (hasHbm) {
+            MMC_LOG_ERROR("Invalid standalone memory config for provider/proxy role, dramSize: "
+                          << localDRAMSize << ", hbmSize: " << localHBMSize);
+            return MMC_INVALID_PARAM;
         }
-        if (localDRAMSize == 0U && localHBMSize == 0U) {
-            derivedFlags = SMEM_BM_FLAG_CREATE_FOR_PROXY;
-            return MMC_OK;
+
+        if (!isSdma) {
+            derivedFlags = hasDram ? SMEM_BM_FLAG_MULTI_NPU_PROVIDER : SMEM_BM_FLAG_CREATE_FOR_PROXY;
         }
-        MMC_LOG_ERROR("Invalid standalone memory config for provider/proxy role, dramSize: "
-                      << localDRAMSize << ", hbmSize: " << localHBMSize);
-        return MMC_INVALID_PARAM;
+        return MMC_OK;
     }
 
     static inline Result ResolveSmemBmFlags(const std::string &dataOpType, uint64_t localDRAMSize,
@@ -115,7 +118,6 @@ public:
         if (ParseSmemBmProtocol(dataOpType, opType, tagOpInfo) != MMC_OK) {
             return MMC_INVALID_PARAM;
         }
-        (void)opType;
         (void)tagOpInfo;
 
         constexpr uint32_t providerProxyFlagMask = SMEM_BM_FLAG_CREATE_FOR_PROXY | SMEM_BM_FLAG_MULTI_NPU_PROVIDER;
@@ -133,7 +135,7 @@ public:
         }
 
         uint32_t derivedFlags = 0;
-        MMC_RETURN_ERROR(DeriveStandaloneRoleFlags(localDRAMSize, localHBMSize, derivedFlags),
+        MMC_RETURN_ERROR(DeriveStandaloneRoleFlags(opType, localDRAMSize, localHBMSize, derivedFlags),
                          "Invalid standalone memory config for provider/proxy role, dramSize: "
                              << localDRAMSize << ", hbmSize: " << localHBMSize);
 

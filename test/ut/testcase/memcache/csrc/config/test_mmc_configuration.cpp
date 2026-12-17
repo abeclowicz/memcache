@@ -436,6 +436,18 @@ TEST_F(TestMmcConfiguration, SmemBmProtocolAndRoleFlagsTest)
     EXPECT_EQ(flags, SMEM_BM_FLAG_CREATE_FOR_PROXY);
 
     flags = 0;
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("device_sdma", 2U * 1024U * 1024U, 0, flags, true), MMC_OK);
+    EXPECT_EQ(flags, 0U);
+
+    flags = 0;
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("device_sdma", 0, 0, flags, true), MMC_OK);
+    EXPECT_EQ(flags, 0U);
+
+    flags = 0;
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("device_sdma", 2U * 1024U * 1024U, 2U * 1024U * 1024U, flags, true),
+              MMC_INVALID_PARAM);
+
+    flags = 0;
     EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_rdma", 2U * 1024U * 1024U, 0, flags, false), MMC_OK);
     EXPECT_EQ(flags, 0U);
 
