@@ -187,6 +187,7 @@ private:
 
     bool IsInHybmDeviceRange(uint64_t va);
 
+    static void WrapBatchPutResults(const std::vector<std::string> &keys, Result ret, std::vector<int> &results);
     static int ReturnWrapper(const int result, const std::string &key);
 };
 

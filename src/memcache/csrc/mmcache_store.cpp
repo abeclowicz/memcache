@@ -604,6 +604,7 @@ std::vector<int> MmcacheStore::BatchPutFrom(const std::vector<std::string> &keys
     TP_TRACE_END(TP_MMC_PY_BATCH_PUT, ret);
     if (ret != MMC_OK) {
         MMC_LOG_ERROR("Batch put failed, keyCount:" << count << ", ret:" << ret << ".");
+        return results; // mmcc_batch_put 失败时不会回填逐键结果。
     }
     for (size_t i = 0; i < count; i++) {
         results[i] = ReturnWrapper(results[i], keys[i]);
@@ -797,17 +798,29 @@ std::vector<int> MmcacheStore::BatchPutFromLayers(const std::vector<std::string>
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_PUT_LAYERS);
     std::vector<MmcBufferArray> bufferArrays;
     GetBufferArrays(batchSize, type, buffers, sizes, bufferArrays);
+    // 保留容量，用空数组区分分配失败未回填和更新失败前已生成的逐键结果。
+    results.clear();
     // 这里传 ALLOC_RANDOM 表示「未配置分配策略时」的默认行为（纯随机分配）；
     // 若 MetaService 侧配置了 ock.mmc.alloc_strategy = local_first / arrange，
     // meta 的 HandleAlloc/HandleBatchAlloc 会用 meta 配置覆盖请求侧低字节策略，以 meta 为准。
     auto ret = MmcClientDefault::GetInstance()->BatchPut(keys, bufferArrays, options, ALLOC_RANDOM, results);
     TP_TRACE_END(TP_MMC_PY_BATCH_PUT_LAYERS, ret);
-    (void)ret;
-    for (size_t i = 0; i < batchSize; i++) {
-        results[i] = ReturnWrapper(results[i], keys[i]);
+    if (results.empty()) {
+        results.resize(batchSize, MMC_INVALID_PARAM);
+        return results;
     }
-
+    WrapBatchPutResults(keys, ret, results);
     return results;
+}
+
+void MmcacheStore::WrapBatchPutResults(const std::vector<std::string> &keys, Result ret, std::vector<int> &results)
+{
+    for (size_t i = 0; i < keys.size(); ++i) {
+        // 重复 key 按幂等成功处理，其他与批次同码的结果不再逐键打印。
+        if (results[i] == MMC_DUPLICATED_OBJECT || results[i] != ret) {
+            results[i] = ReturnWrapper(results[i], keys[i]);
+        }
+    }
 }
 
 int MmcacheStore::GetIntoLayers(const std::string &key, const std::vector<void *> &buffers,
@@ -987,6 +1000,7 @@ int MmcacheStore::PutBatch(const std::vector<std::string> &keys, std::vector<mmc
     TP_TRACE_END(TP_MMC_PY_BATCH_PUT, ret);
     if (ret != MMC_OK) {
         MMC_LOG_ERROR("Batch put failed, keyCount:" << count << ", ret:" << ret << ".");
+        return results.front(); // 保持原返回值，不将占位值记为第一个 key 的错误。
     }
     for (size_t i = 0; i < count; i++) {
         results[i] = ReturnWrapper(results[i], keys[i]);

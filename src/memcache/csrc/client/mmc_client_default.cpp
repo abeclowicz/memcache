@@ -708,6 +708,7 @@ Result MmcClientDefault::DoBatchPut(const std::vector<std::string> &keys, const 
         // WRITE_OK 未到服务端时 blob 停在 ALLOCATED，若仍返回成功会导致假写成功
         // 且 key 在租约超时前无法重写。报错让调用方感知，可通过 Remove(key) 后重写恢复。
         MMC_LOG_ERROR("client " << name_ << " batch put update state failed: " << updateRet);
+        std::replace(batchResult.begin(), batchResult.end(), static_cast<int>(MMC_OK), updateRet);
         return updateRet;
     }
 

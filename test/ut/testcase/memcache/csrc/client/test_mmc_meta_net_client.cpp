@@ -17,15 +17,18 @@
 // Load dependencies before changing access to the client under test.
 #include "mmc_common_includes.h"
 #include "mmc_def.h"
-#include "mmc_bm_proxy.h"
+#include "mmc_mem_blob.h"
 #include "mmc_interval_map.h"
 #include "mmc_client_local_gva_blob_tracker.h"
 #include "mmc_ubs_io_proxy.h"
 #include "mmc_thread_pool.h"
 #include "mmc_msg_client_meta.h"
 #include "mmc_bandwidth_collector.h"
+#include "mmcache_store.h"
 
 #define private public
+#include "smem_bm_api.h"
+#include "mmc_bm_proxy.h"
 #include "mmc_meta_net_client.h"
 #include "mmc_client_default.h"
 #undef private
@@ -468,6 +471,180 @@ TEST_F(TestMetaNetClient, ServerChangedNotify_NewAddress_ConnectsForceAndUpdates
     EXPECT_EQ(client.ip_, "10.0.0.1");
     EXPECT_EQ(client.port_, 6000U);
 }
+
+namespace {
+class BatchPutEngine : public FakeNetEngine {
+public:
+    Result failure = MMC_LINK_NOT_FOUND;
+
+    void Reply(int16_t op, const MsgBase &response)
+    {
+        NetMsgPacker packer;
+        ASSERT_EQ(response.Serialize(packer), MMC_OK);
+        replies_.emplace_back(op, packer.String());
+    }
+
+    Result Call(uint32_t, int16_t op, const char *, uint32_t, char **data, uint32_t &size, int32_t) override
+    {
+        if (next_ == replies_.size()) {
+            return failure;
+        }
+        const auto &[expected, reply] = replies_[next_++];
+        EXPECT_EQ(op, expected);
+        *data = static_cast<char *>(std::malloc(reply.size()));
+        if (*data == nullptr) {
+            return MMC_MALLOC_FAILED;
+        }
+        std::copy(reply.begin(), reply.end(), *data);
+        size = static_cast<uint32_t>(reply.size());
+        return MMC_OK;
+    }
+
+private:
+    std::vector<std::pair<int16_t, std::string>> replies_;
+    size_t next_ = 0;
+};
+
+class BatchPutLogTest : public TestMetaNetClient {
+protected:
+    void SetUp() override
+    {
+        client_.metaNetClient_ = MmcMakeRef<MetaNetClient>("", "test");
+        client_.metaNetClient_->engine_.Set(engine_.Get());
+        client_.bmProxy_ = MmcMakeRef<MmcBmProxy>("test");
+        client_.bmProxy_->handle_ = this;
+        client_.aggregateIO_ = true;
+        client_.aggregateNum_ = keys_.size();
+        MFSmemApi::gSmemBmCopyBatch = [](smem_bm_t, smem_batch_copy_params_t *, smem_bm_copy_type_t,
+                                         uint32_t) -> int32_t { return MMC_OK; };
+        MmcClientDefault::gClientHandler = &client_;
+        MmcOutLogger::Instance().SetLogLevel(ERROR_LEVEL);
+    }
+
+    void TearDown() override
+    {
+        MmcOutLogger::Instance().SetLogLevel(savedLevel_);
+        MmcClientDefault::gClientHandler = savedClient_;
+        MFSmemApi::gSmemBmCopyBatch = savedCopy_;
+    }
+
+    void ReplyAlloc(const std::vector<Result> &results)
+    {
+        BatchAllocResponse response;
+        response.results_ = results;
+        for (auto result : results) {
+            response.blobs_.emplace_back();
+            if (result == MMC_OK) {
+                response.blobs_.back().emplace_back(0, reinterpret_cast<uint64_t>(&data_), sizeof(data_), MEDIA_DRAM,
+                                                    ALLOCATED);
+            }
+            response.numBlobs_.push_back(response.blobs_.back().size());
+        }
+        engine_->Reply(ML_BATCH_ALLOC_REQ, response);
+    }
+
+    std::vector<int> PutLayers()
+    {
+        return store_.BatchPutFromLayers(keys_, {{&data_}, {&data_}}, {{sizeof(data_)}, {sizeof(data_)}});
+    }
+
+    MmcClientDefault *savedClient_ = MmcClientDefault::gClientHandler;
+    smemBmCopyBatchFunc savedCopy_ = MFSmemApi::gSmemBmCopyBatch;
+    LogLevel savedLevel_ = MmcOutLogger::Instance().GetLogLevel();
+    MmcClientDefault client_{"batch_put"};
+    MmcRef<BatchPutEngine> engine_ = MmcMakeRef<BatchPutEngine>();
+    MmcacheStore store_;
+    const std::vector<std::string> keys_{"a", "b"};
+    char data_ = 0;
+};
+
+// 分配 RPC 失败时保留批次错误及原有返回值，不将未回填的占位值逐键打印。
+TEST_F(BatchPutLogTest, BatchPutSkipsUnfilledKeyLogs)
+{
+    const std::vector<int> expected(keys_.size(), MMC_INVALID_PARAM);
+    mmc_buffer buf{.addr = reinterpret_cast<uint64_t>(&data_), .type = MEDIA_DRAM, .offset = 0, .len = sizeof(data_)};
+    std::vector<mmc_buffer> buffers(keys_.size(), buf);
+    testing::internal::CaptureStdout();
+    const auto flat = store_.BatchPutFrom(keys_, {&data_, &data_}, {sizeof(data_), sizeof(data_)});
+    const auto layers = PutLayers();
+    const auto scalar = store_.PutBatch(keys_, buffers, {});
+    const auto log = testing::internal::GetCapturedStdout();
+
+    EXPECT_EQ(flat, expected);
+    EXPECT_EQ(layers, expected);
+    EXPECT_EQ(scalar, MMC_INVALID_PARAM);
+    EXPECT_NE(log.find("batch put alloc failed"), std::string::npos);
+    EXPECT_EQ(log.find("Failed to put key "), std::string::npos);
+}
+
+// 两个 key 都已拷贝但更新断链时，均返回更新错误，批次错误不再逐键打印。
+TEST_F(BatchPutLogTest, UpdateRpcFailureRejectsUnconfirmedWrites)
+{
+    ReplyAlloc({MMC_OK, MMC_OK});
+    testing::internal::CaptureStdout();
+    const auto results = PutLayers();
+    const auto log = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(results, std::vector<int>(keys_.size(), MMC_LINK_NOT_FOUND));
+    EXPECT_NE(log.find("batch put update state failed"), std::string::npos);
+    EXPECT_EQ(log.find("Failed to put key "), std::string::npos);
+}
+
+// a 已重复，b 重试分配时批次也返回重复码，a 仍按成功处理，b 保留原错误。
+TEST_F(BatchPutLogTest, DuplicateKeyTakesPriorityOverBatchError)
+{
+    ReplyAlloc({MMC_DUPLICATED_OBJECT, MMC_NOT_ENOUGH_MEMORY});
+    engine_->Reply(ML_BATCH_UPDATE_REQ, BatchUpdateResponse{});
+    engine_->failure = MMC_DUPLICATED_OBJECT;
+    EXPECT_EQ(PutLayers(), (std::vector<int>{MMC_OK, MMC_NOT_ENOUGH_MEMORY}));
+}
+
+// 更新响应缺项时，保留 a 的分配错误和底层日志，避免在外层逐键重复打印同码错误。
+TEST_F(BatchPutLogTest, ShortUpdateReplySkipsMatchingKeyLogs)
+{
+    ReplyAlloc({MMC_ERROR, MMC_OK});
+    engine_->Reply(ML_BATCH_UPDATE_REQ, BatchUpdateResponse{});
+    testing::internal::CaptureStdout();
+    const auto results = PutLayers();
+    const auto log = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(results, std::vector<int>(keys_.size(), MMC_ERROR));
+    EXPECT_NE(log.find("Alloc blob failed for key a,"), std::string::npos);
+    EXPECT_NE(log.find("batch put update state failed"), std::string::npos);
+    EXPECT_EQ(log.find("Failed to put key "), std::string::npos);
+}
+
+// a 分配失败，b 更新断链，保留与批次不同码的 a 的逐键错误和日志。
+TEST_F(BatchPutLogTest, UpdateFailureKeepsDifferentKeyError)
+{
+    ReplyAlloc({MMC_INVALID_PARAM, MMC_OK});
+    testing::internal::CaptureStdout();
+    const auto results = PutLayers();
+    const auto log = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(results, (std::vector<int>{MMC_INVALID_PARAM, MMC_LINK_NOT_FOUND}));
+    EXPECT_NE(log.find("Failed to put key a,"), std::string::npos);
+    EXPECT_EQ(log.find("Failed to put key b,"), std::string::npos);
+}
+
+// 只重试 b 且更新断链时，a 已提交，只有 b 返回更新错误，不重复打印 b。
+TEST_F(BatchPutLogTest, RetryUpdateFailureOnlyAffectsRetriedKey)
+{
+    ReplyAlloc({MMC_OK, MMC_NOT_ENOUGH_MEMORY});
+    engine_->Reply(ML_BATCH_UPDATE_REQ, BatchUpdateResponse({MMC_OK}));
+    ReplyAlloc({MMC_OK});
+    testing::internal::CaptureStdout();
+    const auto results = PutLayers();
+    const auto log = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(results, (std::vector<int>{MMC_OK, MMC_LINK_NOT_FOUND}));
+    EXPECT_EQ(log.find("Failed to put key "), std::string::npos);
+}
+
+// 只重试 b 且分配断链时，保留 a 的成功以及 b 上轮的空间不足错误。
+TEST_F(BatchPutLogTest, RetryAllocFailurePreservesPreviousResults)
+{
+    ReplyAlloc({MMC_OK, MMC_NOT_ENOUGH_MEMORY});
+    engine_->Reply(ML_BATCH_UPDATE_REQ, BatchUpdateResponse({MMC_OK}));
+    EXPECT_EQ(PutLayers(), (std::vector<int>{MMC_OK, MMC_NOT_ENOUGH_MEMORY}));
+}
+} // namespace
 
 using TestMmcMetaNetClient = TestMetaNetClient;
 
